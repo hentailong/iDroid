@@ -4,19 +4,24 @@ package dev.idroid.panel;
 
 import android.content.Context;
 import android.hardware.display.DisplayManager;
+import android.database.Cursor;
+import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
+import android.provider.OpenableColumns;
 import android.util.Log;
 import android.view.Display;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -61,13 +66,23 @@ final class Gpu {
     static final String TURNIP = "libvulkan_freedreno.so";
     static final String PANVK = "libvulkan_panfrost.so";
     private static final String SHIM = "libidroid_vulkan.so";
-    /** Beside the root: the driver the last host that took a device had ("system", "turnip", "panvk"). */
+    /** 本地驱动统一使用固定文件名，避免文件选择器返回的名字改变动态加载命令。 */
+    private static final String LOCAL_DRIVER_FILE = "libvulkan_local.so";
+    /** 本地驱动的显示名称只用于设置页和诊断，真正加载使用上面的固定文件名。 */
+    private static final String LOCAL_DRIVER_NAME = "gpu_local_driver_name";
+    /** 与 files/gpu-driver 启动记录分开，避免文件和目录同名造成导入失败。 */
+    private static final String LOCAL_DRIVER_DIRECTORY = "custom-gpu-driver";
+    /** 驱动通常只有几十 MB，给导入设置上限可避免误选大文件耗尽应用空间。 */
+    private static final long MAX_LOCAL_DRIVER_BYTES = 512L * 1024L * 1024L;
+    /** Beside the root: the driver the last host that took a device had ("system", "turnip", "panvk", "local"). */
     static final String DRIVER = "gpu-driver";
 
     enum Driver {
         SYSTEM("system", "the device's driver"),
         TURNIP("turnip", "Turnip"),
-        PANVK("panvk", "PanVK");
+        PANVK("panvk", "PanVK"),
+        // LOCAL 不是 APK 预置库，而是用户导入后由同一个 Vulkan shim 加载的文件。
+        LOCAL("local", "the local driver");
         final String id, label;
         Driver(String id, String label) { this.id = id; this.label = label; }
     }
@@ -76,6 +91,8 @@ final class Gpu {
         AUTO(R.string.settings_gpu_driver_auto),
         TURNIP(R.string.settings_gpu_driver_turnip),
         PANVK(R.string.settings_gpu_driver_panvk),
+        // 该选项只有成功导入文件后才出现在原有的 GPU Driver 选择器中。
+        LOCAL(R.string.settings_gpu_driver_local),
         SYSTEM(R.string.settings_gpu_driver_system);
 
         private static final String PREF = "gpu_driver_mode";
@@ -148,20 +165,38 @@ final class Gpu {
         final DriverMode driver;
         final TurnipMode turnip;
         final boolean appsOnly;
+        final File localDriver;
 
         DriverPolicy(Device device, DriverMode driver, TurnipMode turnip, boolean appsOnly) {
+            this(device, driver, turnip, appsOnly, null);
+        }
+
+        DriverPolicy(Device device, DriverMode driver, TurnipMode turnip, boolean appsOnly,
+                File localDriver) {
             this.device = device;
             this.driver = driver;
             this.turnip = turnip;
             this.appsOnly = appsOnly;
+            this.localDriver = localDriver;
         }
 
         static DriverPolicy current(Context c, File home) {
-            return new DriverPolicy(Device.current(c), DriverMode.current(c), TurnipMode.current(c), home);
+            File local = localDriver(c);
+            DriverMode mode = DriverMode.current(c);
+            // 文件被用户删除后，旧的 LOCAL 偏好不能阻止系统驱动启动。
+            if (mode == DriverMode.LOCAL && local == null) mode = DriverMode.AUTO;
+            return new DriverPolicy(Device.current(c), mode, TurnipMode.current(c), home, local);
         }
 
         DriverPolicy(Device device, DriverMode driver, TurnipMode turnip, File home) {
-            this(device, driver, turnip, device != Device.MAC && new File(home, "gpu-apps-only").exists());
+            this(device, driver, turnip, device != Device.MAC && new File(home, "gpu-apps-only").exists(), null);
+        }
+
+        /** 测试和实际启动共用 apps-only 判断，同时携带应用私有目录中的本地驱动。 */
+        DriverPolicy(Device device, DriverMode driver, TurnipMode turnip, File home,
+                File localDriver) {
+            this(device, driver, turnip,
+                    device != Device.MAC && new File(home, "gpu-apps-only").exists(), localDriver);
         }
     }
 
@@ -240,7 +275,7 @@ final class Gpu {
                 // For debugging, a file gpu-host.args beside the root, one argument a line: the
                 // host's options (-v, --trace: a line for each command buffer), after
                 // the driver's, so that they can change them. Production boots omit -v.
-                List<String> cmd = a.command(libs, host, policy.turnip);
+                List<String> cmd = a.command(libs, host, policy.turnip, policy.localDriver);
                 cmd.addAll(hostFlags(home));
                 PhoneDisplay drawn = a.probe.cpuRendering() ? lighter : display;
                 // The pictures are the guest's panel (--mode): the app lays the panel out by
@@ -375,7 +410,7 @@ final class Gpu {
         try {
             boolean timedOut = false;
             for (Attempt a : order) {
-                List<String> cmd = a.command(libs, host, policy.turnip);
+                List<String> cmd = a.command(libs, host, policy.turnip, policy.localDriver);
                 String socket = newSocket(true);
                 Collections.addAll(cmd, "-v", socket);
                 long from = log.length();
@@ -428,9 +463,17 @@ final class Gpu {
         }
 
         List<String> command(String libs, File host, TurnipMode turnip) {
+            return command(libs, host, turnip, null);
+        }
+
+        /**
+         * 组装一次 gpu-host 启动参数。本地驱动必须传入已复制到应用目录的文件，
+         * 这样 host 通过同一个 Vulkan shim 加载它，预置驱动的环境变量仍保持原样。
+         */
+        List<String> command(String libs, File host, TurnipMode turnip, File local) {
             List<String> cmd = new ArrayList<>();
             cmd.add(host.getPath());
-            cmd.addAll(driver(libs, driver, turnip));
+            cmd.addAll(driver(libs, driver, turnip, local));
             if (adapt) cmd.add("--adapt");
             return cmd;
         }
@@ -522,10 +565,129 @@ final class Gpu {
 
     private static boolean hasDriver(Context c, Driver drv) {
         if (drv == Driver.SYSTEM) return true;
+        if (drv == Driver.LOCAL) return localDriver(c) != null;
         File libs = new File(c.getApplicationInfo().nativeLibraryDir);
         if (!new File(libs, SHIM).exists()) return false;
         String lib = drv == Driver.PANVK ? PANVK : TURNIP;
         return new File(libs, lib).exists();
+    }
+
+    /**
+     * 返回用户导入的 Vulkan 驱动文件。文件名固定，显示名称单独存储，避免外部文件名
+     * 包含路径分隔符或特殊字符时影响 gpu-host 的动态加载参数。
+     */
+    private static File localDriver(Context c) {
+        File file = new File(new File(c.getFilesDir(), LOCAL_DRIVER_DIRECTORY), LOCAL_DRIVER_FILE);
+        return file.isFile() && file.length() > 0 ? file : null;
+    }
+
+    /** 本地驱动设置项的显示名称，找不到名称时使用固定文件名。 */
+    static String localDriverName(Context c) {
+        if (localDriver(c) == null) return "";
+        String name = WatchSettings.string(c, LOCAL_DRIVER_NAME, LOCAL_DRIVER_FILE)
+                .replace('\n', ' ').replace('\r', ' ').trim();
+        if (name.length() == 0) name = LOCAL_DRIVER_FILE;
+        return name.length() > 128 ? name.substring(0, 128) : name;
+    }
+
+    /** 本地驱动是否已经成功导入。 */
+    static boolean carriesLocalDriver(Context c) {
+        return localDriver(c) != null;
+    }
+
+    /** 删除用户导入的驱动，并把已经失效的 LOCAL 偏好恢复到 Auto。 */
+    static boolean removeLocalDriver(Context c) {
+        File file = localDriver(c);
+        if (file != null && !file.delete()) return false;
+        c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
+                .remove(LOCAL_DRIVER_NAME)
+                .putString(DriverMode.PREF, DriverMode.AUTO.name())
+                .apply();
+        return true;
+    }
+
+    /** 带 GPU host 和 Vulkan shim 的 APK 都能导入本地驱动，即使没有打包 Mesa 驱动。 */
+    static boolean driverSettingsAvailable(Context c) {
+        if (!supportsHost()) return false;
+        File libs = new File(c.getApplicationInfo().nativeLibraryDir);
+        return new File(libs, HOST).isFile() && new File(libs, SHIM).isFile();
+    }
+
+    /**
+     * 从 Android 文件选择器复制本地驱动，并在替换前验证它是 arm64 ELF 文件。
+     * 临时文件验证通过后才替换目标文件，避免应用被中断时留下半个驱动。
+     */
+    static void importLocalDriver(Context c, Uri source) throws IOException {
+        if (source == null) throw new IOException("no driver file");
+        File directory = new File(c.getFilesDir(), LOCAL_DRIVER_DIRECTORY);
+        if (!directory.exists() && !directory.mkdirs())
+            throw new IOException("cannot create the driver directory");
+        File temporary = new File(directory, LOCAL_DRIVER_FILE + ".part");
+        File target = new File(directory, LOCAL_DRIVER_FILE);
+        boolean moved = false;
+        try {
+            try (InputStream in = c.getContentResolver().openInputStream(source)) {
+                if (in == null) throw new IOException("cannot read the driver file");
+                try (OutputStream out = new FileOutputStream(temporary)) {
+                    byte[] buffer = new byte[64 * 1024];
+                    long copied = 0;
+                    for (int n; (n = in.read(buffer)) != -1; ) {
+                        if (n <= 0) continue;
+                        copied += n;
+                        if (copied > MAX_LOCAL_DRIVER_BYTES)
+                            throw new IOException("the driver file is too large");
+                        out.write(buffer, 0, n);
+                    }
+                    out.flush();
+                }
+            }
+            validateLocalDriver(temporary);
+            if (!temporary.setReadable(true, false) || !temporary.setExecutable(true, false))
+                throw new IOException("cannot prepare the driver file");
+            Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            moved = true;
+            String name = displayName(c, source);
+            if (name == null || name.length() == 0) name = LOCAL_DRIVER_FILE;
+            name = name.replace('\n', ' ').replace('\r', ' ').trim();
+            if (name.length() == 0) name = LOCAL_DRIVER_FILE;
+            if (name.length() > 128) name = name.substring(0, 128);
+            c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
+                    .putString(LOCAL_DRIVER_NAME, name).apply();
+        } finally {
+            // 失败时清理临时文件，下一次导入不会误读上一次未完成的内容。
+            if (!moved) temporary.delete();
+        }
+    }
+
+    /** 检查 ELF 魔数、64 位类别和 AArch64 机器类型，阻止无法被当前 host 加载的文件。 */
+    static void validateLocalDriver(File file) throws IOException {
+        try (RandomAccessFile in = new RandomAccessFile(file, "r")) {
+            byte[] header = new byte[20];
+            if (in.read(header) != header.length
+                    || (header[0] & 0xff) != 0x7f || header[1] != 'E'
+                    || header[2] != 'L' || header[3] != 'F'
+                    || header[4] != 2 || header[5] != 1
+                    || (header[18] & 0xff) != 0xb7 || header[19] != 0)
+                throw new IOException("the driver is not a 64-bit ARM ELF library");
+        }
+    }
+
+    /** 从内容提供者读取名称，仅用于界面显示，不参与实际加载路径。 */
+    private static String displayName(Context c, Uri source) {
+        if ("file".equals(source.getScheme())) {
+            String path = source.getLastPathSegment();
+            return path == null ? null : new File(path).getName();
+        }
+        try (Cursor cursor = c.getContentResolver().query(source,
+                new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
+                String name = cursor.getString(0);
+                return name == null ? null : new File(name).getName();
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "cannot read the local driver name", e);
+        }
+        return null;
     }
 
     /** ARM Mali's kbase kernel interface, the node PanVK loads against; no SoC name needed. */
@@ -540,11 +702,14 @@ final class Gpu {
         if (hasDriver(c, Driver.TURNIP)) modes.add(DriverMode.TURNIP);
         if (hasDriver(c, Driver.PANVK)) modes.add(DriverMode.PANVK);
         modes.add(DriverMode.SYSTEM);
+        // 本地文件属于用户自行管理的扩展项，放在预置和系统选项之后。
+        if (hasDriver(c, Driver.LOCAL)) modes.add(DriverMode.LOCAL);
         return modes;
     }
 
     static boolean carriesBundledDriver(Context c) {
-        return hasDriver(c, Driver.TURNIP) || hasDriver(c, Driver.PANVK);
+        return hasDriver(c, Driver.TURNIP) || hasDriver(c, Driver.PANVK)
+                || hasDriver(c, Driver.LOCAL);
     }
 
     /**
@@ -562,6 +727,13 @@ final class Gpu {
         DriverMode pref = policy.driver;
         if (includePanvk(hasDriver(c, Driver.PANVK), hasMaliKbase(), pref))
             available.add(Driver.PANVK);
+        // 本地驱动只在用户明确选择 LOCAL 时加入候选，避免 Auto 因为曾经导入过
+        // 一个实验性文件而改变默认启动行为。
+        // 应用更新后即使保留了导入文件，也要确认当前 APK 仍带有 Vulkan shim。
+        // 没有 shim 时让原有系统驱动流程接管，避免把不可执行的 LOCAL 当作候选。
+        if (pref == DriverMode.LOCAL && policy.localDriver != null
+                && new File(c.getApplicationInfo().nativeLibraryDir, SHIM).isFile())
+            available.add(Driver.LOCAL);
         boolean preferTurnip = available.contains(Driver.TURNIP)
                 && preferTurnip(home, saved, currentStamp, policy.device, prefersTurnipSoc());
         return orderDrivers(available, pref, preferTurnip, saved, currentStamp);
@@ -584,7 +756,8 @@ final class Gpu {
         List<Driver> order = new ArrayList<>(available);
         if (pref == DriverMode.SYSTEM) return order;
         Driver chosen = pref == DriverMode.TURNIP ? Driver.TURNIP
-                : pref == DriverMode.PANVK ? Driver.PANVK : null;
+                : pref == DriverMode.PANVK ? Driver.PANVK
+                : pref == DriverMode.LOCAL ? Driver.LOCAL : null;
         if (chosen != null && order.remove(chosen)) {
             order.add(0, chosen);
             return order;
@@ -632,9 +805,17 @@ final class Gpu {
         return hasDriver(c, Driver.TURNIP);
     }
 
-    private static List<String> driver(String libs, Driver drv, TurnipMode turnip) {
+    private static List<String> driver(String libs, Driver drv, TurnipMode turnip, File local) {
         List<String> o = new ArrayList<>();
         if (drv == Driver.SYSTEM) return o;
+        if (drv == Driver.LOCAL) {
+            if (local == null) throw new IllegalStateException("local GPU driver is missing");
+            // 仍然走 libidroid_vulkan.so，只把 shim 的目标文件切换到用户导入的目录。
+            Collections.addAll(o, "--env", "IDROID_VULKAN_DRIVER_NAME=" + local.getName(),
+                    "--env", "IDROID_VULKAN_REQUIRE_CUSTOM=1",
+                    "--driver", local.getParent());
+            return o;
+        }
         if (drv == Driver.PANVK) {
             Collections.addAll(o,
                     "--env", "IDROID_VULKAN_DRIVER_NAME=" + PANVK,
@@ -706,7 +887,13 @@ final class Gpu {
         } catch (android.content.pm.PackageManager.NameNotFoundException e) {
             Log.w(TAG, "no package info", e);
         }
-        return driverStamp(installed + " " + android.os.Build.FINGERPRINT, mode);
+        String result = driverStamp(installed + " " + android.os.Build.FINGERPRINT, mode);
+        if (mode == DriverMode.LOCAL) {
+            File local = localDriver(c);
+            // 本地文件内容变化后必须丢弃上一次的探测结果，避免继续使用旧缓存。
+            result += local == null ? " missing" : " " + local.length() + " " + local.lastModified();
+        }
+        return result;
     }
 
     /**

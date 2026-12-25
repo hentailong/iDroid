@@ -42,6 +42,9 @@ static PFN_vkGetPhysicalDeviceProperties2 real_get_props2;
 static PFN_vkCreateDevice real_create_device;
 static PFN_vkEnumerateDeviceExtensionProperties real_enum_device_ext;
 static int require_panvk;
+// 本地驱动由用户明确选择，加载失败时不能静默回退到系统驱动，否则探测结果会
+// 被错误记录为 local，下一次启动还会继续复用一个实际上没有生效的选择。
+static int require_custom;
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 
 
@@ -131,6 +134,8 @@ static void open_loader(void) {
     const char* name = getenv("IDROID_VULKAN_DRIVER_NAME");
     if (!name) name = "libvulkan_freedreno.so";
     require_panvk = strcmp(name, "libvulkan_panfrost.so") == 0;
+    const char* custom = getenv("IDROID_VULKAN_REQUIRE_CUSTOM");
+    require_custom = custom && *custom && strcmp(custom, "0") != 0;
     load_hidden_extensions(require_panvk);
     void* loader = NULL;
     if (dir && hooks)
@@ -140,6 +145,9 @@ static void open_loader(void) {
         fprintf(stderr, "libidroid_vulkan: the driver %s%s\n", dir, name);
     } else {
         if (dir) fprintf(stderr, "libidroid_vulkan: no driver %s%s: the system's\n", dir, name);
+        // PanVK 和用户导入的驱动都要求目标文件真实加载，避免 adrenotools 的兼容
+        // 回退把系统驱动伪装成用户选择的驱动。
+        if (require_panvk || require_custom) return;
         loader = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
     }
     if (loader) target = (PFN_vkGetInstanceProcAddr)dlsym(loader, "vkGetInstanceProcAddr");
