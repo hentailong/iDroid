@@ -151,15 +151,15 @@ public class GpuDriverTest {
                 if (first < 0 || end < first + 2 || !cmd.subList(first + 2, end).equals(turnipArgs(mode)))
                     throw new AssertionError("unexpected Turnip policy for " + mode + ": " + cmd);
             }
-            // 本地驱动沿用同一个 host 命令，但目标目录和文件名来自导入文件。
-            Gpu.Attempt local = new Gpu.Attempt(Gpu.Driver.LOCAL, false, false, Gpu.Probe.YES);
-            List<String> localCommand = local.command("libs", host, mode,
-                    new File("local/libvulkan_local.so"));
-            if (!localCommand.contains("--driver")
-                    || !localCommand.contains("local")
-                    || !localCommand.contains("IDROID_VULKAN_DRIVER_NAME=libvulkan_local.so")
-                    || !localCommand.contains("IDROID_VULKAN_REQUIRE_CUSTOM=1"))
-                throw new AssertionError("local driver command lost its path: " + localCommand);
+            // 自定义驱动沿用同一个 host 命令，但目标目录和文件名来自导入文件。
+            Gpu.Attempt custom = new Gpu.Attempt(Gpu.Driver.CUSTOM, false, false, Gpu.Probe.YES);
+            List<String> customCommand = custom.command("libs", host, mode,
+                    new File("custom/libvulkan_custom.so"));
+            if (!customCommand.contains("--driver")
+                    || !customCommand.contains("custom")
+                    || !customCommand.contains("IDROID_VULKAN_DRIVER_NAME=libvulkan_custom.so")
+                    || !customCommand.contains("IDROID_VULKAN_REQUIRE_CUSTOM=1"))
+                throw new AssertionError("custom driver command lost its path: " + customCommand);
             if (!sawTurnip) throw new AssertionError("missing Turnip attempt");
             if (policy.device != Device.WATCH || policy.driver != Gpu.DriverMode.AUTO || policy.appsOnly
                     || policy.turnip != mode || next.device != Device.PHONE)
@@ -238,20 +238,20 @@ public class GpuDriverTest {
                 Arrays.asList("system", "current"), "current")
                 .equals(Arrays.asList(Gpu.Driver.PANVK, Gpu.Driver.SYSTEM, Gpu.Driver.TURNIP)))
             throw new AssertionError("chosen PanVK");
-        List<Gpu.Driver> local = Arrays.asList(
-                Gpu.Driver.SYSTEM, Gpu.Driver.TURNIP, Gpu.Driver.PANVK, Gpu.Driver.LOCAL);
-        if (!Gpu.orderDrivers(local, Gpu.DriverMode.LOCAL, false,
+        List<Gpu.Driver> custom = Arrays.asList(
+                Gpu.Driver.SYSTEM, Gpu.Driver.TURNIP, Gpu.Driver.PANVK, Gpu.Driver.CUSTOM);
+        if (!Gpu.orderDrivers(custom, Gpu.DriverMode.CUSTOM, false,
                 Arrays.asList("system", "current"), "current")
-                .equals(Arrays.asList(Gpu.Driver.LOCAL, Gpu.Driver.SYSTEM,
+                .equals(Arrays.asList(Gpu.Driver.CUSTOM, Gpu.Driver.SYSTEM,
                         Gpu.Driver.TURNIP, Gpu.Driver.PANVK)))
-            throw new AssertionError("chosen local driver");
-        // 选中本地驱动后，失败时仍保留现有的 system、Turnip 和 PanVK 回退候选。
-        List<Gpu.Attempt> localAttempts = Gpu.attempts(Device.PHONE,
-                Gpu.orderDrivers(local, Gpu.DriverMode.LOCAL, false,
+            throw new AssertionError("chosen custom driver");
+        // 选中自定义驱动后，失败时仍保留现有的 system、Turnip 和 PanVK 回退候选。
+        List<Gpu.Attempt> customAttempts = Gpu.attempts(Device.PHONE,
+                Gpu.orderDrivers(custom, Gpu.DriverMode.CUSTOM, false,
                         java.util.Collections.emptyList(), "current"), true, false);
-        checkAttempt(localAttempts.get(0), Gpu.Driver.LOCAL, false, false, Gpu.Probe.YES);
-        if (!localAttempts.stream().anyMatch(a -> a.driver == Gpu.Driver.SYSTEM))
-            throw new AssertionError("local driver removed system fallback");
+        checkAttempt(customAttempts.get(0), Gpu.Driver.CUSTOM, false, false, Gpu.Probe.YES);
+        if (!customAttempts.stream().anyMatch(a -> a.driver == Gpu.Driver.SYSTEM))
+            throw new AssertionError("custom driver removed system fallback");
         if (!Gpu.orderDrivers(bundled, Gpu.DriverMode.SYSTEM, true,
                 Arrays.asList("panvk", "current"), "current")
                 .equals(Arrays.asList(Gpu.Driver.SYSTEM, Gpu.Driver.TURNIP, Gpu.Driver.PANVK)))
@@ -287,7 +287,7 @@ public class GpuDriverTest {
         if (Gpu.includePanvk(false, true, Gpu.DriverMode.AUTO)) throw new AssertionError("unpackaged PanVK");
     }
 
-    private static void checkLocalDriverValidation(File home) throws Exception {
+    private static void checkCustomDriverValidation(File home) throws Exception {
         File valid = new File(home, "valid-driver.so");
         byte[] header = new byte[20];
         header[0] = 0x7f;
@@ -298,13 +298,13 @@ public class GpuDriverTest {
         header[5] = 1;       // 小端字节序。
         header[18] = (byte) 0xb7; // AArch64 的机器类型编号。
         Files.write(valid.toPath(), header);
-        Gpu.validateLocalDriver(valid);
+        Gpu.validateCustomDriver(valid);
 
         File invalid = new File(home, "invalid-driver.so");
         Files.write(invalid.toPath(), new byte[] {0x7f, 'E', 'L', 'F'});
         try {
-            Gpu.validateLocalDriver(invalid);
-            throw new AssertionError("invalid local driver accepted");
+            Gpu.validateCustomDriver(invalid);
+            throw new AssertionError("invalid custom driver accepted");
         } catch (java.io.IOException expected) {
             // 选择器可能返回任意文件，格式校验必须在覆盖旧驱动前拒绝它。
         }
@@ -556,7 +556,7 @@ public class GpuDriverTest {
         checkCachedDriver("system/small (stale)", "system", "install fingerprint PANVK", "small");
         checkCachedDriver("turnip/adapt (stale)", "turnip", "other fingerprint AUTO", "adapt");
         checkCachedDriver("panvk (stamp matches)", "panvk", "install fingerprint AUTO");
-        checkCachedDriver("local (stamp matches)", "local", "install fingerprint AUTO");
+        checkCachedDriver("custom (stamp matches)", "custom", "install fingerprint AUTO");
         checkCachedDriver("invalid", "turnip");
         checkCachedDriver("invalid", "unknown", "private");
         checkCachedDriver("invalid", "system", "private", "unexpected");
@@ -583,7 +583,7 @@ public class GpuDriverTest {
             checkAdapterCompositor(home, log);
             checkHostIsolation(log);
             checkDriverModeStamp(home, driver, log);
-            checkLocalDriverValidation(home);
+            checkCustomDriverValidation(home);
             String socket = Gpu.newSocket(false);
             List<String> expected = new java.util.ArrayList<>(Arrays.asList(
                     "--gpu", socket, "--gpu-only", "MercuryPosterExtension",

@@ -42,8 +42,8 @@ static PFN_vkGetPhysicalDeviceProperties2 real_get_props2;
 static PFN_vkCreateDevice real_create_device;
 static PFN_vkEnumerateDeviceExtensionProperties real_enum_device_ext;
 static int require_panvk;
-// 本地驱动由用户明确选择，加载失败时不能静默回退到系统驱动，否则探测结果会
-// 被错误记录为 local，下一次启动还会继续复用一个实际上没有生效的选择。
+// 自定义驱动由用户明确选择，加载失败时不能静默回退到系统驱动，否则探测结果会
+// 被错误记录为 custom，下一次启动还会继续复用一个实际上没有生效的选择。
 static int require_custom;
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 

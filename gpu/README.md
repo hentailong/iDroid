@@ -111,15 +111,15 @@ presents one guest at a time.
 Where the package carries bundled Mesa drivers (`scripts/build-gpu.sh driver`: Turnip for the
 Adreno 6xx and 7xx and PanVK for ARM Mali's kbase, with libadrenotools' hooks and
 `libidroid_vulkan.so`, which `build-apk.sh` packs as native libraries), Settings offers
-**GPU Driver**: Auto, a bundled driver, a local file, or the system driver. On a first boot or
+**GPU Driver**: Auto, a bundled driver, a custom GPU driver, or the system driver. On a first boot or
 after the package, system or driver mode changes, Auto tries the device's own driver first; a
 usable system driver keeps drawing, and a bundled driver is the fallback. A chosen bundled driver
-is tried first. The **Custom GPU driver** row below that selector opens Android's file picker. It
-copies a 64-bit ARM ELF Vulkan library into the app's private `files/custom-gpu-driver` directory,
-shows its source name, and offers replace or remove actions. Importing a file does not select it
-automatically. Choose **Local file** in **GPU Driver** to try it on the next iOS restart. Auto
-does not consider an imported file, and a failed local attempt follows the same fallback order
-as the other explicit driver choices.
+is tried first. After selecting **Custom GPU driver**, the **Manage custom GPU driver** row opens a
+separate list page. That page can import a 64-bit ARM ELF Vulkan library into the app's private
+`files/custom-gpu-driver` directory. The imported file appears in the list, and tapping it asks for
+confirmation before removal. Selecting **Custom GPU driver** in the original **GPU Driver** picker
+uses that imported file on the next iOS restart. Auto does not consider an imported file, and a
+failed custom attempt follows the same fallback order as the other explicit driver choices.
 Turnip is preferred on the SoCs that need it (the Adreno 740's case,
 [docs/gpu/adreno-740-turnip.md](../docs/gpu/adreno-740-turnip.md)), and in Auto PanVK is
 considered only on Mali's kbase

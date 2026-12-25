@@ -47,7 +47,7 @@ import java.util.List;
  * own (AndroidManifest.xml), so that opening it leaves iOS's where it is.
  */
 public final class SettingsActivity extends Activity {
-    private enum Page { MAIN, DEVICE, DISPLAY, CONTROLS, APPS, HARDWARE, LANGUAGE, SUPPORT, ABOUT, LICENSES, TEXT, MAC_DESKTOP }
+    private enum Page { MAIN, DEVICE, DISPLAY, CUSTOM_GPU_DRIVER, CONTROLS, APPS, HARDWARE, LANGUAGE, SUPPORT, ABOUT, LICENSES, TEXT, MAC_DESKTOP }
 
     private Ui ui;
     private int WHITE, GREY, GREEN, RED;  // the palette (Ui), under the names the code reads
@@ -311,16 +311,16 @@ public final class SettingsActivity extends Activity {
         // 驱动仍需下一次启动才会加载，避免当前正在运行的 guest 被中途替换。
         new Thread(() -> {
             try {
-                Gpu.importLocalDriver(this, source);
+                Gpu.importCustomDriver(this, source);
                 runOnUiThread(() -> {
-                    android.widget.Toast.makeText(this, R.string.settings_gpu_driver_local_imported,
+                    android.widget.Toast.makeText(this, R.string.settings_gpu_driver_custom_imported,
                             android.widget.Toast.LENGTH_LONG).show();
                     render();
                 });
             } catch (IOException | RuntimeException e) {
-                android.util.Log.w("iDroid", "cannot import the local GPU driver", e);
+                android.util.Log.w("iDroid", "cannot import the custom GPU driver", e);
                 runOnUiThread(() -> android.widget.Toast.makeText(this,
-                        R.string.settings_gpu_driver_local_failed,
+                        R.string.settings_gpu_driver_custom_failed,
                         android.widget.Toast.LENGTH_LONG).show());
             }
         }, "idroid-gpu-driver-import").start();
@@ -543,6 +543,7 @@ public final class SettingsActivity extends Activity {
             case MAIN: main(); break;
             case DEVICE: device(); break;
             case DISPLAY: display(); break;
+            case CUSTOM_GPU_DRIVER: customGpuDriver(); break;
             case CONTROLS: controls(); break;
             case APPS: apps(); break;
             case HARDWARE: hardware(); break;
@@ -594,6 +595,9 @@ public final class SettingsActivity extends Activity {
             case APPS: return current.ios() || current == Device.MAC;
             case HARDWARE: return current.ios() || Build.VERSION.SDK_INT >= 37;
             case MAC_DESKTOP: return current == Device.MAC;
+            case CUSTOM_GPU_DRIVER:
+                return Gpu.driverSettingsAvailable(this)
+                        && Gpu.DriverMode.current(this) == Gpu.DriverMode.CUSTOM;
             default: return true;
         }
     }
@@ -816,6 +820,7 @@ public final class SettingsActivity extends Activity {
             case CONTROLS: res = R.string.settings_cat_controls; break;
             case APPS: res = R.string.settings_cat_apps; break;
             case HARDWARE: res = R.string.settings_cat_hardware; break;
+            case CUSTOM_GPU_DRIVER: res = R.string.settings_cat_display; break;
             case LANGUAGE: res = R.string.settings_language; break;
             case SUPPORT: res = R.string.settings_cat_support; break;
             case ABOUT:
@@ -1144,18 +1149,18 @@ public final class SettingsActivity extends Activity {
         indexSetting(R.string.settings_performance,
                 "performance overlay fps frame rate 性能 浮层 帧率", Page.DISPLAY,
                 R.drawable.ic_ui_home_display, indigo);
-        // GPU host 和 Vulkan shim 存在时才建立驱动设置入口，本地文件也沿用同一套选择器。
+        // GPU host 和 Vulkan shim 存在时才建立驱动设置入口，自定义驱动也沿用同一套选择器。
         if (Gpu.driverSettingsAvailable(this)) {
             List<Gpu.DriverMode> modes = Gpu.driverModes(this);
             boolean panvk = modes.contains(Gpu.DriverMode.PANVK);
-            boolean local = modes.contains(Gpu.DriverMode.LOCAL);
-            StringBuilder words = new StringBuilder("gpu driver vulkan 显卡 驱动 系统 自动 local 本地 自定义 导入");
+            boolean custom = modes.contains(Gpu.DriverMode.CUSTOM);
+            StringBuilder words = new StringBuilder("gpu driver vulkan 显卡 驱动 系统 自动 custom 自定义 导入");
             if (modes.contains(Gpu.DriverMode.TURNIP))
                 words.append(" turnip adreno mesa 骁龙 ").append(searchTranslations(R.string.settings_gpu_driver_turnip));
             if (panvk)
                 words.append(" panvk mali mesa ").append(searchTranslations(R.string.settings_gpu_driver_panvk));
-            if (local)
-                words.append(" local file ").append(searchTranslations(R.string.settings_gpu_driver_local));
+            if (custom)
+                words.append(" custom ").append(searchTranslations(R.string.settings_gpu_driver_custom));
             words.append(' ').append(searchTranslations(R.string.settings_gpu_driver_auto,
                     R.string.settings_gpu_driver_system));
             indexSetting(R.string.settings_gpu_driver, words.toString(),
@@ -1165,14 +1170,16 @@ public final class SettingsActivity extends Activity {
                 String wordsForMode = "gpu driver vulkan "
                         + (mode == Gpu.DriverMode.TURNIP ? "turnip adreno mesa 骁龙 "
                                 : mode == Gpu.DriverMode.PANVK ? "panvk mali mesa "
-                                : mode == Gpu.DriverMode.LOCAL ? "local file 本地 文件 " : "")
+                                : mode == Gpu.DriverMode.CUSTOM ? "custom 自定义 驱动 " : "")
                         + searchTranslations(mode.label);
                 indexOption(getString(mode.label), Page.DISPLAY, driverTitle,
                         wordsForMode, R.drawable.ic_ui_home_display, indigo);
             }
-            indexSetting(R.string.settings_gpu_driver_local_import,
-                    "gpu driver local file 本地 自定义 导入 替换 移除 remove import",
-                    Page.DISPLAY, R.drawable.ic_ui_home_display, indigo);
+            if (Gpu.DriverMode.current(this) == Gpu.DriverMode.CUSTOM) {
+                indexSetting(R.string.settings_gpu_driver_custom_import,
+                        "gpu driver custom 自定义 驱动 管理 导入 移除 remove import",
+                        Page.CUSTOM_GPU_DRIVER, R.drawable.ic_ui_home_display, indigo);
+            }
             if (Gpu.carriesTurnip(this)) {
                 indexSetting(R.string.settings_turnip_mode,
                         "turnip vulkan gpu renderer ubwc sysmem 显卡 渲染 安全模式 "
@@ -1742,7 +1749,7 @@ public final class SettingsActivity extends Activity {
         ui.switchRow(g, getString(R.string.settings_performance),
                 getString(R.string.settings_performance_detail), PerformanceOverlay.enabled(this),
                 (button, checked) -> PerformanceOverlay.setEnabled(this, checked));
-        // 保持 GPU Driver 选择行不变，在其下方提供本地驱动的导入、替换和移除管理。
+        // 保持 GPU Driver 选择行不变，在其下方提供自定义驱动的导入、替换和移除管理。
         if (Gpu.driverSettingsAvailable(this)) {
             List<Gpu.DriverMode> modes = Gpu.driverModes(this);
             Gpu.DriverMode driver = Gpu.DriverMode.current(this);
@@ -1750,23 +1757,50 @@ public final class SettingsActivity extends Activity {
             Gpu.TurnipMode mode = Gpu.TurnipMode.current(this);
             LinearLayout gpu = group(getString(R.string.settings_advanced_graphics));
             final Gpu.DriverMode shown = driver;
-            String driverDetail = shown == Gpu.DriverMode.LOCAL
-                    ? getString(R.string.settings_gpu_driver_local_detail, Gpu.localDriverName(this))
+            String customName = Gpu.customDriverName(this);
+            String driverDetail = shown == Gpu.DriverMode.CUSTOM
+                    ? customName.length() == 0
+                            ? getString(R.string.settings_gpu_driver_custom_none)
+                            : getString(R.string.settings_gpu_driver_custom_detail, customName)
                     : getString(shown.label);
             row(gpu, getString(R.string.settings_gpu_driver), driverDetail,
                     v -> chooseDriverMode(shown));
-            String localName = Gpu.localDriverName(this);
-            row(gpu, getString(R.string.settings_gpu_driver_local_import),
-                    localName.length() == 0
-                            ? getString(R.string.settings_gpu_driver_local_none)
-                            : getString(R.string.settings_gpu_driver_local_detail, localName),
-                    v -> manageLocalDriver());
+            // 只有当前选择了自定义 GPU 驱动时才显示管理入口，避免未启用时出现重复菜单。
+            if (driver == Gpu.DriverMode.CUSTOM) {
+                row(gpu, getString(R.string.settings_gpu_driver_custom_import),
+                        customName.length() == 0
+                                ? getString(R.string.settings_gpu_driver_custom_none)
+                                : getString(R.string.settings_gpu_driver_custom_detail, customName),
+                        v -> go(Page.CUSTOM_GPU_DRIVER));
+            }
             if (Gpu.carriesTurnip(this))
                 ui.row(gpu, getString(R.string.settings_turnip_mode),
                         getString(R.string.settings_turnip_detail, getString(mode.label)),
                         R.string.settings_turnip_help, v -> chooseTurnipMode(mode));
             ui.footer(gpu, Device.current(this).words(getString(R.string.display_next_boot)));
         }
+    }
+
+    /**
+     * 自定义 GPU 驱动的独立管理页。页面只在 GPU Driver 选择了自定义驱动后可进入，
+     * 导入按钮和驱动列表沿用设置页现有卡片、行和按钮样式，点击驱动项会先确认移除。
+     */
+    private void customGpuDriver() {
+        title.setText(R.string.settings_gpu_driver_custom_import);
+        LinearLayout actions = group(null);
+        cardButton(actions, getString(R.string.settings_gpu_driver_custom_import_action),
+                v -> pickCustomDriver());
+
+        LinearLayout drivers = group(getString(R.string.settings_gpu_driver_custom_list));
+        if (Gpu.carriesCustomDriver(this)) {
+            String name = Gpu.customDriverName(this);
+            row(drivers, name, getString(R.string.settings_gpu_driver_custom_manage_detail, name),
+                    v -> confirmRemoveCustomDriver());
+        } else {
+            ui.label(drivers, getString(R.string.settings_gpu_driver_custom_none), 14, GREY)
+                    .setPadding(dp(16), dp(16), dp(16), dp(16));
+        }
+        ui.footer(drivers, getString(R.string.display_next_boot));
     }
 
     private void controls() {
@@ -2264,46 +2298,28 @@ public final class SettingsActivity extends Activity {
         });
     }
 
-    /** 打开与现有设置卡片一致的本地驱动管理操作，当前驱动仍在上面的选择器中启用。 */
-    private void manageLocalDriver() {
-        if (!Gpu.carriesLocalDriver(this)) {
-            pickLocalDriver();
-            return;
-        }
-        String name = Gpu.localDriverName(this);
-        Dialogs.builder(this)
-                .setTitle(R.string.settings_gpu_driver_local_import)
-                .setMessage(getString(R.string.settings_gpu_driver_local_manage_detail, name))
-                .setNegativeButton(android.R.string.cancel, null)
-                .setNeutralButton(R.string.settings_gpu_driver_local_remove,
-                        (dialog, which) -> confirmRemoveLocalDriver())
-                .setPositiveButton(R.string.settings_gpu_driver_local_replace,
-                        (dialog, which) -> pickLocalDriver())
-                .show();
-    }
-
-    /** 删除前再确认一次，避免误触让用户失去已经验证过的本地驱动。 */
-    private void confirmRemoveLocalDriver() {
+    /** 删除前再确认一次，避免误触让用户失去已导入的自定义驱动。 */
+    private void confirmRemoveCustomDriver() {
         Dialogs.danger(Dialogs.builder(this)
-                .setTitle(R.string.settings_gpu_driver_local_remove)
-                .setMessage(R.string.settings_gpu_driver_local_remove_confirm)
+                .setTitle(R.string.settings_gpu_driver_custom_remove)
+                .setMessage(R.string.settings_gpu_driver_custom_remove_confirm)
                 .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.settings_gpu_driver_local_remove, (dialog, which) -> {
-                    if (Gpu.removeLocalDriver(this)) {
+                .setPositiveButton(R.string.settings_gpu_driver_custom_remove, (dialog, which) -> {
+                    if (Gpu.removeCustomDriver(this)) {
                         render();
                         android.widget.Toast.makeText(this,
-                                R.string.settings_gpu_driver_local_removed,
+                                R.string.settings_gpu_driver_custom_removed,
                                 android.widget.Toast.LENGTH_SHORT).show();
                     } else {
                         android.widget.Toast.makeText(this,
-                                R.string.settings_gpu_driver_local_remove_failed,
+                                R.string.settings_gpu_driver_custom_remove_failed,
                                 android.widget.Toast.LENGTH_LONG).show();
                     }
                 }).show());
     }
 
-    /** 调用系统文件选择器导入或替换本地 Vulkan 驱动。 */
-    private void pickLocalDriver() {
+    /** 调用系统文件选择器导入或替换自定义 Vulkan 驱动。 */
+    private void pickCustomDriver() {
         Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("*/*")
@@ -2312,7 +2328,7 @@ public final class SettingsActivity extends Activity {
             startActivityForResult(pick, REQUEST_GPU_DRIVER);
         } catch (ActivityNotFoundException e) {
             android.widget.Toast.makeText(this,
-                    R.string.settings_gpu_driver_local_picker_missing,
+                    R.string.settings_gpu_driver_custom_picker_missing,
                     android.widget.Toast.LENGTH_LONG).show();
         }
     }
