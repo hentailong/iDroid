@@ -115,11 +115,13 @@ Adreno 6xx and 7xx and PanVK for ARM Mali's kbase, with libadrenotools' hooks an
 after the package, system or driver mode changes, Auto tries the device's own driver first; a
 usable system driver keeps drawing, and a bundled driver is the fallback. A chosen bundled driver
 is tried first. After selecting **Custom GPU driver**, the **Manage custom GPU driver** row opens a
-separate list page. That page can import a 64-bit ARM ELF Vulkan library into the app's private
-`files/custom-gpu-driver` directory. The imported file appears in the list, and tapping it asks for
-confirmation before removal. Selecting **Custom GPU driver** in the original **GPU Driver** picker
-uses that imported file on the next iOS restart. Auto does not consider an imported file, and a
-failed custom attempt follows the same fallback order as the other explicit driver choices.
+separate list page. That page can import multiple 64-bit ARM ELF Vulkan libraries into the app's
+private `files/custom-gpu-driver` directory. The imported files appear in a system-style selection
+list. Tapping a different file asks for confirmation before switching the active custom driver.
+Long-pressing a file opens a menu with **Remove**, followed by a second confirmation. Selecting
+**Custom GPU driver** in the original **GPU Driver** picker uses the active file on the next iOS
+restart. Auto does not consider imported files, and a failed custom attempt follows the same
+fallback order as the other explicit driver choices.
 Turnip is preferred on the SoCs that need it (the Adreno 740's case,
 [docs/gpu/adreno-740-turnip.md](../docs/gpu/adreno-740-turnip.md)), and in Auto PanVK is
 considered only on Mali's kbase

@@ -329,6 +329,10 @@
     <string name="settings_gpu_driver_custom_import_action">导入驱动</string>
     <string name="settings_gpu_driver_custom_list">已导入的驱动</string>
     <string name="settings_gpu_driver_custom_none">尚未导入自定义 GPU 驱动</string>
+    <string name="settings_gpu_driver_custom_selected">当前使用的自定义驱动</string>
+    <string name="settings_gpu_driver_custom_select_hint">点击切换</string>
+    <string name="settings_gpu_driver_custom_switch">切换自定义 GPU 驱动</string>
+    <string name="settings_gpu_driver_custom_switch_confirm">要使用 %1$s 作为自定义 GPU 驱动吗？重启 iOS 后生效。</string>
     <string name="settings_gpu_driver_custom_detail">%1$s</string>
     <string name="settings_gpu_driver_custom_manage_detail">当前文件：%1$s。请在 GPU 驱动中选择自定义 GPU 驱动，重启 iOS 后生效。</string>
     <string name="settings_gpu_driver_custom_remove">移除</string>

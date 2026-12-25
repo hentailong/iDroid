@@ -334,6 +334,10 @@
     <string name="settings_gpu_driver_custom_import_action">Import driver</string>
     <string name="settings_gpu_driver_custom_list">Imported drivers</string>
     <string name="settings_gpu_driver_custom_none">No custom GPU driver imported</string>
+    <string name="settings_gpu_driver_custom_selected">Selected custom driver</string>
+    <string name="settings_gpu_driver_custom_select_hint">Tap to select</string>
+    <string name="settings_gpu_driver_custom_switch">Switch custom GPU driver</string>
+    <string name="settings_gpu_driver_custom_switch_confirm">Use %1$s as the custom GPU driver? It will take effect after the next iOS restart.</string>
     <string name="settings_gpu_driver_custom_detail">%1$s</string>
     <string name="settings_gpu_driver_custom_manage_detail">Imported driver: %1$s. Select Custom GPU driver in GPU Driver to use it after the next iOS restart.</string>
     <string name="settings_gpu_driver_custom_remove">Remove</string>

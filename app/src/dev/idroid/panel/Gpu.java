@@ -24,6 +24,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 
@@ -74,6 +75,12 @@ final class Gpu {
     private static final String CUSTOM_DRIVER_NAME = "gpu_custom_driver_name";
     /** 兼容早期测试包保存的显示名称。 */
     private static final String LEGACY_CUSTOM_DRIVER_NAME = "gpu_local_driver_name";
+    /** 新导入驱动使用唯一文件名，允许多个版本同时保存在应用私有目录。 */
+    private static final String CUSTOM_DRIVER_PREFIX = "custom-";
+    /** 当前自定义驱动的文件名，列表中的其它驱动可以通过设置页切换。 */
+    private static final String CUSTOM_DRIVER_ACTIVE = "gpu_custom_driver_active";
+    /** 每个自定义驱动的显示名称按文件名单独保存。 */
+    private static final String CUSTOM_DRIVER_NAME_PREFIX = "gpu_custom_driver_name:";
     /** 与 files/gpu-driver 启动记录分开，避免文件和目录同名造成导入失败。 */
     private static final String CUSTOM_DRIVER_DIRECTORY = "custom-gpu-driver";
     /** 驱动通常只有几十 MB，给导入设置上限可避免误选大文件耗尽应用空间。 */
@@ -578,45 +585,94 @@ final class Gpu {
         return new File(libs, lib).exists();
     }
 
-    /**
-     * 返回用户导入的 Vulkan 驱动文件。文件名固定，显示名称单独存储，避免外部文件名
-     * 包含路径分隔符或特殊字符时影响 gpu-host 的动态加载参数。
-     */
-    private static File customDriver(Context c) {
+    /** 返回应用私有目录中的全部自定义驱动，按最近导入时间从新到旧排列。 */
+    static List<File> customDrivers(Context c) {
         File directory = new File(c.getFilesDir(), CUSTOM_DRIVER_DIRECTORY);
-        File file = new File(directory, CUSTOM_DRIVER_FILE);
-        if (file.isFile() && file.length() > 0) return file;
-        // 旧测试包使用 local 文件名，升级时继续让用户可以直接使用已有驱动。
-        file = new File(directory, LEGACY_CUSTOM_DRIVER_FILE);
-        return file.isFile() && file.length() > 0 ? file : null;
+        File[] files = directory.listFiles(file -> file.isFile() && file.length() > 0
+                && !file.getName().endsWith(".part")
+                && (file.getName().startsWith(CUSTOM_DRIVER_PREFIX)
+                || file.getName().equals(CUSTOM_DRIVER_FILE)
+                || file.getName().equals(LEGACY_CUSTOM_DRIVER_FILE)));
+        List<File> result = new ArrayList<>();
+        if (files != null) Collections.addAll(result, files);
+        Collections.sort(result, Comparator.comparingLong(File::lastModified).reversed()
+                .thenComparing(File::getName));
+        return result;
     }
 
-    /** 自定义驱动设置项的显示名称，找不到名称时使用固定文件名。 */
-    static String customDriverName(Context c) {
-        if (customDriver(c) == null) return "";
-        String name = WatchSettings.string(c, CUSTOM_DRIVER_NAME,
-                WatchSettings.string(c, LEGACY_CUSTOM_DRIVER_NAME, CUSTOM_DRIVER_FILE))
-                .replace('\n', ' ').replace('\r', ' ').trim();
-        if (name.length() == 0) name = CUSTOM_DRIVER_FILE;
+    /** 返回当前选中的自定义驱动。没有选择记录时自动使用列表中的第一个驱动。 */
+    private static File customDriver(Context c) {
+        List<File> files = customDrivers(c);
+        if (files.isEmpty()) return null;
+        String active = WatchSettings.string(c, CUSTOM_DRIVER_ACTIVE, "");
+        for (File file : files) if (file.getName().equals(active)) return file;
+        return files.get(0);
+    }
+
+    /** 返回指定自定义驱动的显示名称，找不到名称时使用文件名。 */
+    static String customDriverName(Context c, File file) {
+        if (file == null || !file.isFile()) return "";
+        String fallback = file.getName();
+        String key = CUSTOM_DRIVER_NAME_PREFIX + file.getName();
+        String name = WatchSettings.string(c, key, null);
+        if (name == null && file.getName().equals(CUSTOM_DRIVER_FILE))
+            name = WatchSettings.string(c, CUSTOM_DRIVER_NAME, null);
+        if (name == null && file.getName().equals(LEGACY_CUSTOM_DRIVER_FILE))
+            name = WatchSettings.string(c, LEGACY_CUSTOM_DRIVER_NAME, null);
+        if (name == null || name.trim().isEmpty()) name = fallback;
+        name = name.replace('\n', ' ').replace('\r', ' ').trim();
         return name.length() > 128 ? name.substring(0, 128) : name;
     }
 
-    /** 自定义驱动是否已经成功导入。 */
-    static boolean carriesCustomDriver(Context c) {
-        return customDriver(c) != null;
+    /** 当前选中的自定义驱动的显示名称。 */
+    static String customDriverName(Context c) {
+        return customDriverName(c, customDriver(c));
     }
 
-    /** 删除用户导入的驱动，并把已经失效的自定义驱动偏好恢复到 Auto。 */
-    static boolean removeCustomDriver(Context c) {
-        File file = customDriver(c);
-        if (file != null && !file.delete()) return false;
-        // 目标文件可能来自早期测试包，清理它不会影响新的导入文件。
-        new File(new File(c.getFilesDir(), CUSTOM_DRIVER_DIRECTORY), LEGACY_CUSTOM_DRIVER_FILE).delete();
+    /** 当前列表中是否已经存在可用的自定义驱动。 */
+    static boolean carriesCustomDriver(Context c) {
+        return !customDrivers(c).isEmpty();
+    }
+
+    /** 返回当前选中的驱动文件名，供列表页标记选中项。 */
+    static boolean isCustomDriverSelected(Context c, File file) {
+        File active = customDriver(c);
+        return active != null && file != null && active.equals(file);
+    }
+
+    /** 选择列表中的某个自定义驱动，实际加载在下一次 iOS 启动时发生。 */
+    static void selectCustomDriver(Context c, File file) {
+        if (file == null || !file.isFile()) return;
         c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
-                .remove(CUSTOM_DRIVER_NAME)
-                .putString(DriverMode.PREF, DriverMode.AUTO.name())
-                .apply();
+                .putString(CUSTOM_DRIVER_ACTIVE, file.getName()).apply();
+    }
+
+    /** 删除指定自定义驱动，删除当前驱动后自动选择列表中的下一个。 */
+    static boolean removeCustomDriver(Context c, File file) {
+        // 先解析当前驱动再删除文件。旧版本可能没有保存活动文件名，此时
+        // customDriver() 会按列表顺序推导当前项，不能仅凭偏好为空就认为任意文件是当前项。
+        File activeFile = customDriver(c);
+        if (file == null || !file.isFile() || !file.delete()) return false;
+        android.content.SharedPreferences prefs = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
+        boolean removedActive = activeFile != null && activeFile.equals(file);
+        android.content.SharedPreferences.Editor edit = prefs.edit()
+                .remove(CUSTOM_DRIVER_NAME_PREFIX + file.getName());
+        List<File> remaining = customDrivers(c);
+        if (removedActive) {
+            if (remaining.isEmpty()) {
+                edit.remove(CUSTOM_DRIVER_ACTIVE).remove(CUSTOM_DRIVER_NAME)
+                        .putString(DriverMode.PREF, DriverMode.AUTO.name());
+            } else {
+                edit.putString(CUSTOM_DRIVER_ACTIVE, remaining.get(0).getName());
+            }
+        }
+        edit.apply();
         return true;
+    }
+
+    /** 兼容旧调用方，删除当前选中的自定义驱动。 */
+    static boolean removeCustomDriver(Context c) {
+        return removeCustomDriver(c, customDriver(c));
     }
 
     /** 带 GPU host 和 Vulkan shim 的 APK 都能导入自定义驱动，即使没有打包 Mesa 驱动。 */
@@ -635,8 +691,10 @@ final class Gpu {
         File directory = new File(c.getFilesDir(), CUSTOM_DRIVER_DIRECTORY);
         if (!directory.exists() && !directory.mkdirs())
             throw new IOException("cannot create the driver directory");
-        File temporary = new File(directory, CUSTOM_DRIVER_FILE + ".part");
-        File target = new File(directory, CUSTOM_DRIVER_FILE);
+        boolean hadDriver = !customDrivers(c).isEmpty();
+        String id = CUSTOM_DRIVER_PREFIX + UUID.randomUUID().toString().replace("-", "") + ".so";
+        File temporary = new File(directory, id + ".part");
+        File target = new File(directory, id);
         boolean moved = false;
         try {
             try (InputStream in = c.getContentResolver().openInputStream(source)) {
@@ -664,8 +722,12 @@ final class Gpu {
             name = name.replace('\n', ' ').replace('\r', ' ').trim();
             if (name.length() == 0) name = CUSTOM_DRIVER_FILE;
             if (name.length() > 128) name = name.substring(0, 128);
-            c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
-                    .putString(CUSTOM_DRIVER_NAME, name).apply();
+            android.content.SharedPreferences.Editor edit =
+                    c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
+                    .putString(CUSTOM_DRIVER_NAME_PREFIX + target.getName(), name);
+            // 首次导入时自动成为当前驱动，之后导入新版本不会悄悄切换正在使用的驱动。
+            if (!hadDriver) edit.putString(CUSTOM_DRIVER_ACTIVE, target.getName());
+            edit.apply();
         } finally {
             // 失败时清理临时文件，下一次导入不会误读上一次未完成的内容。
             if (!moved) temporary.delete();
@@ -904,7 +966,8 @@ final class Gpu {
         if (mode == DriverMode.CUSTOM) {
             File custom = customDriver(c);
             // 自定义文件内容变化后必须丢弃上一次的探测结果，避免继续使用旧缓存。
-            result += custom == null ? " missing" : " " + custom.length() + " " + custom.lastModified();
+            result += custom == null ? " missing" : " " + custom.getName()
+                    + " " + custom.length() + " " + custom.lastModified();
         }
         return result;
     }

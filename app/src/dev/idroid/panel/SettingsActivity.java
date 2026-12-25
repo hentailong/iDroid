@@ -30,11 +30,13 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -1783,7 +1785,7 @@ public final class SettingsActivity extends Activity {
 
     /**
      * 自定义 GPU 驱动的独立管理页。页面只在 GPU Driver 选择了自定义驱动后可进入，
-     * 导入按钮和驱动列表沿用设置页现有卡片、行和按钮样式，点击驱动项会先确认移除。
+     * 导入按钮和驱动列表沿用设置页现有卡片、行和按钮样式，点击切换会先确认，长按提供移除菜单。
      */
     private void customGpuDriver() {
         title.setText(R.string.settings_gpu_driver_custom_import);
@@ -1792,13 +1794,25 @@ public final class SettingsActivity extends Activity {
                 v -> pickCustomDriver());
 
         LinearLayout drivers = group(getString(R.string.settings_gpu_driver_custom_list));
-        if (Gpu.carriesCustomDriver(this)) {
-            String name = Gpu.customDriverName(this);
-            row(drivers, name, getString(R.string.settings_gpu_driver_custom_manage_detail, name),
-                    v -> confirmRemoveCustomDriver());
-        } else {
+        List<File> files = Gpu.customDrivers(this);
+        if (files.isEmpty()) {
             ui.label(drivers, getString(R.string.settings_gpu_driver_custom_none), 14, GREY)
                     .setPadding(dp(16), dp(16), dp(16), dp(16));
+        } else {
+            for (File file : files) {
+                boolean selected = Gpu.isCustomDriverSelected(this, file);
+                String name = Gpu.customDriverName(this, file);
+                TextView detail = row(drivers, name,
+                        getString(selected ? R.string.settings_gpu_driver_custom_selected
+                                : R.string.settings_gpu_driver_custom_select_hint),
+                        v -> confirmSelectCustomDriver(file));
+                // 长按使用系统 PopupMenu，短按保留列表页的切换确认流程。
+                View rowView = (View) detail.getParent().getParent();
+                rowView.setOnLongClickListener(v -> {
+                    showCustomDriverMenu(rowView, file);
+                    return true;
+                });
+            }
         }
         ui.footer(drivers, getString(R.string.display_next_boot));
     }
@@ -2298,14 +2312,39 @@ public final class SettingsActivity extends Activity {
         });
     }
 
+    /** 点击列表项后确认切换，避免误触改变下一次启动使用的驱动。 */
+    private void confirmSelectCustomDriver(File file) {
+        if (Gpu.isCustomDriverSelected(this, file)) return;
+        String name = Gpu.customDriverName(this, file);
+        Dialogs.builder(this)
+                .setTitle(R.string.settings_gpu_driver_custom_switch)
+                .setMessage(getString(R.string.settings_gpu_driver_custom_switch_confirm, name))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.settings_gpu_driver_custom_switch, (dialog, which) -> {
+                    Gpu.selectCustomDriver(this, file);
+                    render();
+                }).show();
+    }
+
+    /** 长按驱动项显示系统风格菜单，目前提供移除操作。 */
+    private void showCustomDriverMenu(View anchor, File file) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add(R.string.settings_gpu_driver_custom_remove);
+        menu.setOnMenuItemClickListener(item -> {
+            confirmRemoveCustomDriver(file);
+            return true;
+        });
+        menu.show();
+    }
+
     /** 删除前再确认一次，避免误触让用户失去已导入的自定义驱动。 */
-    private void confirmRemoveCustomDriver() {
+    private void confirmRemoveCustomDriver(File file) {
         Dialogs.danger(Dialogs.builder(this)
                 .setTitle(R.string.settings_gpu_driver_custom_remove)
-                .setMessage(R.string.settings_gpu_driver_custom_remove_confirm)
+                .setMessage(getString(R.string.settings_gpu_driver_custom_remove_confirm))
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.settings_gpu_driver_custom_remove, (dialog, which) -> {
-                    if (Gpu.removeCustomDriver(this)) {
+                    if (Gpu.removeCustomDriver(this, file)) {
                         render();
                         android.widget.Toast.makeText(this,
                                 R.string.settings_gpu_driver_custom_removed,
