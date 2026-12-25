@@ -178,6 +178,9 @@ public final class SettingsActivity extends Activity {
         }
         if (rebuildIcons != null && rebuildIcons.isChecked() != panelPrefs.getBoolean(
                 IconCache.REBUILD + Device.current(this).model, false)) render();
+        // 自定义驱动管理页是独立的 SettingsActivity。返回显示与图形页时重新读取
+        // 当前驱动文件和模式，避免父页面继续显示进入管理页前的旧状态。
+        if (resumedOnce && page == Page.DISPLAY) render();
         if (resumedOnce && page == Page.HARDWARE && Device.current(this) == Device.PHONE
                 && (micEnabled != MicLink.enabled(this) || cellularGranted != CellularLink.granted(this))) render();
         // The preference listener is unregistered on stop: a routing changed from the panel
@@ -523,6 +526,12 @@ public final class SettingsActivity extends Activity {
 
     private void render() {
         if (isFinishing() || isDestroyed()) return;  // a preference change can outlive the page
+        // 删除最后一个驱动后 removeCustomDriver() 会恢复 Auto。管理页已经没有可用
+        // 的入口条件，及时结束当前子页面，避免停留在失效的空页面。
+        if (page == Page.CUSTOM_GPU_DRIVER && !available(page)) {
+            finish();
+            return;
+        }
         clearRevealHighlight();
         body.removeAllViews();
         body.animate().cancel();
@@ -1792,6 +1801,10 @@ public final class SettingsActivity extends Activity {
         LinearLayout actions = group(null);
         cardButton(actions, getString(R.string.settings_gpu_driver_custom_import_action),
                 v -> pickCustomDriver());
+        // ELF 驱动会在应用权限下由 gpu-host 加载。提示来源风险，但不阻止用户导入
+        // 自己构建或从可信渠道取得的驱动文件。
+        ui.label(body, getString(R.string.settings_gpu_driver_custom_trust_warning), 12, GREY)
+                .setPadding(dp(16), dp(4), dp(16), dp(8));
 
         LinearLayout drivers = group(getString(R.string.settings_gpu_driver_custom_list));
         List<File> files = Gpu.customDrivers(this);

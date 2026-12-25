@@ -122,6 +122,8 @@ Long-pressing a file opens a menu with **Remove**, followed by a second confirma
 **Custom GPU driver** in the original **GPU Driver** picker uses the active file on the next iOS
 restart. Auto does not consider imported files, and a failed custom attempt follows the same
 fallback order as the other explicit driver choices.
+The management page reminds users to import only drivers from trusted sources because a native
+driver runs with iDroid's app permissions.
 Turnip is preferred on the SoCs that need it (the Adreno 740's case,
 [docs/gpu/adreno-740-turnip.md](../docs/gpu/adreno-740-turnip.md)), and in Auto PanVK is
 considered only on Mali's kbase

@@ -47,6 +47,22 @@ static int require_panvk;
 static int require_custom;
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 
+/**
+ * 检查 adrenotools 返回的 Vulkan 入口是否来自用户指定的驱动文件。
+ * adrenotools 在自定义文件加载失败时可能返回系统 loader 的有效句柄，
+ * 仅检查句柄非空会把系统驱动误记为自定义驱动。通过入口符号的实际映射
+ * 文件名区分两种情况，避免失败的 CUSTOM 尝试继续向 gpu-host 报告成功。
+ */
+static int custom_loader_matches(void* loader, const char* expected_name) {
+    if (!loader || !expected_name || !*expected_name) return 0;
+    void* entry = dlsym(loader, "vkGetInstanceProcAddr");
+    Dl_info info = {0};
+    if (!entry || dladdr(entry, &info) == 0 || !info.dli_fname) return 0;
+    const char* slash = strrchr(info.dli_fname, '/');
+    const char* actual_name = slash ? slash + 1 : info.dli_fname;
+    return strcmp(actual_name, expected_name) == 0;
+}
+
 
 static VkResult VKAPI_CALL shim_enumerate_device_extension_properties(
     VkPhysicalDevice pd, const char* layer, uint32_t* n, VkExtensionProperties* out) {
@@ -141,6 +157,14 @@ static void open_loader(void) {
     if (dir && hooks)
         loader = adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, NULL, hooks, dir,
                                             name, NULL, NULL);
+    // adrenotools 的 hook 失败时会回退到系统 libvulkan，并仍然返回有效句柄。
+    // CUSTOM 必须确认 vkGetInstanceProcAddr 的实现来自导入文件，否则把句柄清空，
+    // 让本次候选失败并由 Java 层按既有顺序尝试后续驱动。
+    if (loader && require_custom && !custom_loader_matches(loader, name)) {
+        fprintf(stderr, "libidroid_vulkan: custom driver %s was not loaded\n", name);
+        dlclose(loader);
+        loader = NULL;
+    }
     if (loader) {
         fprintf(stderr, "libidroid_vulkan: the driver %s%s\n", dir, name);
     } else {

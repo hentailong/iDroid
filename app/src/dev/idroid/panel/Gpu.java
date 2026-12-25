@@ -313,7 +313,7 @@ final class Gpu {
                 if (listens(p, log, from, socket)) {
                     Probe probe = a.effectiveProbe(policy.device, policy.appsOnly, log, from);
                     Log.i(TAG, "the GPU's host is up (" + a.name() + ", " + probe + ")");
-                    remember(c, home, a, policy.driver, !timedOut);
+                    remember(c, home, a, policy.driver, policy.customDriver, !timedOut);
                     if (beforeOptions != null && !prepDone) {
                         beforeOptions.run();
                         prepDone = true;
@@ -432,7 +432,7 @@ final class Gpu {
                 if (!up && p.isAlive()) timedOut = true;
                 boolean ended = end(p);
                 if (up) {
-                    remember(c, home, a, policy.driver, !timedOut);
+                    remember(c, home, a, policy.driver, policy.customDriver, !timedOut);
                     return a.effectiveProbe(policy.device, policy.appsOnly, log, from);
                 }
                 if (!ended) return Probe.FAILED;
@@ -502,7 +502,9 @@ final class Gpu {
 
     private static List<Attempt> attempts(Context c, File home, DriverPolicy policy) {
         boolean shim = new File(c.getApplicationInfo().nativeLibraryDir, SHIM).isFile();
-        String currentStamp = stamp(c, policy.driver);
+        // 启动候选和本次探测必须使用同一个驱动文件快照。用户在探测期间切换列表项时，
+        // 不能让新的偏好文件名污染当前进程的候选排序和结果记录。
+        String currentStamp = stamp(c, policy.driver, policy.customDriver);
         List<String> saved = home != null
                 ? Kernel.lines(new File(home, DRIVER))
                 : Collections.emptyList();
@@ -691,7 +693,9 @@ final class Gpu {
         File directory = new File(c.getFilesDir(), CUSTOM_DRIVER_DIRECTORY);
         if (!directory.exists() && !directory.mkdirs())
             throw new IOException("cannot create the driver directory");
-        boolean hadDriver = !customDrivers(c).isEmpty();
+        // 先固定导入前的活动文件。旧测试包没有活动文件偏好时，customDriver() 会按
+        // 列表顺序推导当前项，导入新文件也必须继续保留这个选择，等待用户确认切换。
+        File activeBeforeImport = customDriver(c);
         String id = CUSTOM_DRIVER_PREFIX + UUID.randomUUID().toString().replace("-", "") + ".so";
         File temporary = new File(directory, id + ".part");
         File target = new File(directory, id);
@@ -725,8 +729,12 @@ final class Gpu {
             android.content.SharedPreferences.Editor edit =
                     c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
                     .putString(CUSTOM_DRIVER_NAME_PREFIX + target.getName(), name);
-            // 首次导入时自动成为当前驱动，之后导入新版本不会悄悄切换正在使用的驱动。
-            if (!hadDriver) edit.putString(CUSTOM_DRIVER_ACTIVE, target.getName());
+            // 首次导入时自动成为当前驱动。已有驱动时保留导入前的活动文件，避免旧版
+            // 单驱动数据升级后导入第二个文件时按修改时间悄悄切换。
+            if (activeBeforeImport == null)
+                edit.putString(CUSTOM_DRIVER_ACTIVE, target.getName());
+            else
+                edit.putString(CUSTOM_DRIVER_ACTIVE, activeBeforeImport.getName());
             edit.apply();
         } finally {
             // 失败时清理临时文件，下一次导入不会误读上一次未完成的内容。
@@ -913,7 +921,8 @@ final class Gpu {
         String prefix = "preference " + mode.name() + ", cached ";
         if (!file.isFile()) return prefix + "none";
         if (file.length() > 4096) return prefix + "invalid";
-        return prefix + cachedDriver(Kernel.lines(file), stamp(c, mode));
+        return prefix + cachedDriver(Kernel.lines(file),
+                stamp(c, mode, mode == DriverMode.CUSTOM ? customDriver(c) : null));
     }
 
     static String cachedDriver(List<String> saved, String currentStamp) {
@@ -935,9 +944,10 @@ final class Gpu {
     }
 
     /** Records the attempt that took the device, with this package's, system's and driver mode's stamp. */
-    private static void remember(Context c, File home, Attempt a, DriverMode mode, boolean persistMode) {
+    private static void remember(Context c, File home, Attempt a, DriverMode mode,
+            File custom, boolean persistMode) {
         if (home == null) return;
-        String record = formatRecord(a, stamp(c, mode), persistMode);
+        String record = formatRecord(a, stamp(c, mode, custom), persistMode);
         try (OutputStream out = new FileOutputStream(new File(home, DRIVER))) {
             out.write(record.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         } catch (IOException e) {
@@ -955,7 +965,7 @@ final class Gpu {
     }
 
     /** This package's install (its last update), this system's build and the selected driver mode. */
-    private static String stamp(Context c, DriverMode mode) {
+    private static String stamp(Context c, DriverMode mode, File custom) {
         long installed = 0;
         try {
             installed = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).lastUpdateTime;
@@ -964,7 +974,6 @@ final class Gpu {
         }
         String result = driverStamp(installed + " " + android.os.Build.FINGERPRINT, mode);
         if (mode == DriverMode.CUSTOM) {
-            File custom = customDriver(c);
             // 自定义文件内容变化后必须丢弃上一次的探测结果，避免继续使用旧缓存。
             result += custom == null ? " missing" : " " + custom.getName()
                     + " " + custom.length() + " " + custom.lastModified();
